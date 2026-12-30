@@ -1,0 +1,88 @@
+<!DOCTYPE html><html lang="ja"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,viewport-fit=cover">
+<title>よめるカメラ</title><link rel="manifest" href="manifest.json"><meta name="theme-color" content="#12324a">
+<meta name="apple-mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<link rel="apple-touch-icon" href="icon-180.png"><link rel="icon" href="icon-192.png">
+<style>
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+html,body{margin:0;height:100%;overflow:hidden;background:#12324a;color:#fff;font-family:"Hiragino Maru Gothic ProN","Noto Sans CJK JP","Noto Sans JP",sans-serif;user-select:none;-webkit-user-select:none}
+.v{position:fixed;inset:0;display:none}
+body[data-v=load] #load,body[data-v=cam] #cam,body[data-v=busy] #cam,body[data-v=res] #res{display:flex}
+#load{flex-direction:column;align-items:center;justify-content:center;gap:28px;padding:24px;text-align:center;font-size:28px;font-weight:700}
+#bar{width:min(420px,80vw);height:22px;border-radius:11px;background:#0b2233;overflow:hidden}#bar i{display:block;height:100%;width:0;background:#ffd23f;transition:width .3s}
+small{font-size:15px;font-weight:400;line-height:1.7;opacity:.85}
+video,#still{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}#still{display:none}
+body[data-v=busy] #still{display:block}
+#frame{position:absolute;border:6px solid #ffd23f;border-radius:22px;box-shadow:0 0 0 200vmax rgba(8,24,36,.55);overflow:hidden}
+#hint{position:absolute;left:0;right:0;text-align:center;font-size:clamp(20px,4vw,30px);font-weight:700;padding:0 60px}
+body[data-v=busy] #frame:after{content:"";position:absolute;top:0;bottom:0;width:16px;background:#ffd23f;animation:s 1.4s ease-in-out infinite alternate}
+@keyframes s{from{left:0}to{left:calc(100% - 16px)}}
+button{border:0;font:inherit;font-weight:700;color:#12324a;background:#ffd23f;border-radius:999px;cursor:pointer}
+button:active{transform:scale(.96)}
+.big{height:104px;font-size:40px;min-width:230px;padding:0 40px}
+#shot{position:absolute;left:50%;bottom:calc(24px + env(safe-area-inset-bottom));transform:translateX(-50%)}
+#shot:active{transform:translateX(-50%) scale(.96)}body[data-v=busy] #shot{display:none}
+#res{flex-direction:column;background:#fff8e7;color:#1d2b36}
+#list{flex:1;overflow:auto;padding:28px 22px;-webkit-overflow-scrolling:touch}
+.l{font-size:clamp(34px,6.4vw,60px);font-weight:700;line-height:1.35;padding:12px 6px;border-bottom:3px dotted #e2cfa0;overflow-wrap:anywhere}
+.l span{display:block;font-size:.42em;font-weight:400;color:#5c6a74}
+.l.on{background:#ffe9a3;border-radius:14px}
+#btns{display:flex;gap:14px;padding:14px 18px calc(18px + env(safe-area-inset-bottom));background:#f3e3ba}
+#btns .big{flex:1;min-width:0;padding:0 8px;font-size:clamp(24px,5.4vw,38px)}#hear{background:#2f9e6e;color:#fff}
+#up{position:fixed;top:calc(10px + env(safe-area-inset-top));right:10px;z-index:9;width:44px;height:44px;font-size:20px;background:rgba(255,255,255,.75)}
+body[data-v=res] #up,body[data-v=busy] #up{display:none}
+</style></head><body data-v="load">
+<div id="load" class="v"><div id="lm">じゅんびちゅう</div><div id="bar"><i></i></div><small id="ls">おうちの方へ：初回だけ約65MBを読み込みます。<br>2回目からは通信なしで使えます。</small><button id="retry" class="big" hidden>もういちど</button></div>
+<div id="cam" class="v"><video id="vid" playsinline muted autoplay></video><canvas id="still"></canvas><div id="frame"></div><div id="hint">もじを わくに いれてね</div><button id="shot" class="big">よむ</button></div>
+<div id="res" class="v"><div id="list" aria-live="polite"></div><div id="btns"><button id="hear" class="big">きく</button><button id="again" class="big">もういちど</button></div></div>
+<button id="up" aria-label="更新">🔄</button>
+<input id="file" type="file" accept="image/*" capture="environment" hidden>
+<script>
+const $=i=>document.getElementById(i),vid=$('vid'),still=$('still'),show=v=>document.body.dataset.v=v;
+let W,ready=false,stream=null,lines=[],sp=0;
+function layout(){const w=innerWidth,h=innerHeight,land=w>h,fw=w*(land?.8:.94),fh=h*(land?.5:.36),x=(w-fw)/2,y=h*(land?.16:.2);
+  Object.assign($('frame').style,{left:x+'px',top:y+'px',width:fw+'px',height:fh+'px'});$('hint').style.top=Math.max(8,y-(land?52:62))+'px';return{x,y,w:fw,h:fh};}
+addEventListener('resize',layout);layout();
+function start(){show('load');$('retry').hidden=true;$('lm').textContent='じゅんびちゅう';W&&W.terminate();W=new Worker('worker.js');W.onmessage=msg;
+  W.onerror=()=>fail('よみこめませんでした','通信を確かめて、もういちど押してください。');W.postMessage({t:'init'});}
+function fail(a,b){show('load');$('lm').textContent=a;$('ls').textContent=b;$('retry').hidden=false;}
+function msg(e){const d=e.data;
+  if(d.t==='load')$('bar').firstChild.style.width=d.p*100+'%';
+  if(d.t==='ready'){ready=true;window.threads=d.threads;camera();}
+  if(d.t==='result'){window.last=d;result(d.lines);}
+  if(d.t==='error')d.at==='init'?fail('よみこめませんでした','通信を確かめて、もういちど押してください。（'+d.m+'）'):result([]);}
+async function camera(){show('cam');if(stream&&stream.active){vid.play().catch(()=>{});return;}
+  try{stream=await navigator.mediaDevices.getUserMedia({audio:false,video:{facingMode:{ideal:'environment'},width:{ideal:1920},height:{ideal:1080}}});vid.srcObject=stream;await vid.play();}
+  catch(x){stream=null;$('hint').textContent='「よむ」を おして しゃしんを とってね';}}
+function send(src,sx,sy,sw,sh){
+  const mk=(w,h)=>{const c=document.createElement('canvas');c.width=w;c.height=h;const g=c.getContext('2d',{willReadFrequently:true});g.imageSmoothingQuality='high';g.drawImage(src,sx,sy,sw,sh,0,0,w,h);return g.getImageData(0,0,w,h);};
+  const k=Math.min(1,1920/Math.max(sw,sh)),fw=Math.round(sw*k),fh=Math.round(sh*k),q=Math.min(1,800/Math.max(fw,fh)),r=v=>Math.max(32,Math.round(v*q/32)*32);
+  const full=mk(fw,fh),small=mk(r(fw),r(fh));
+  // 縦横の縮小率をそろえるため、小さい画像の比率に合わせて元画像も描き直す
+  const f2=mk(fw,Math.round(fw*small.height/small.width));
+  W.postMessage({t:'read',full:f2,small},[f2.data.buffer,small.data.buffer]);}
+$('shot').onclick=()=>{if(!ready)return;warm();
+  if(!stream||!vid.videoWidth){$('file').click();return;}
+  const f=layout(),vw=vid.videoWidth,vh=vid.videoHeight,s=Math.max(innerWidth/vw,innerHeight/vh),ox=(innerWidth-vw*s)/2,oy=(innerHeight-vh*s)/2;
+  still.width=vw;still.height=vh;still.getContext('2d').drawImage(vid,0,0);show('busy');
+  send(still,(f.x-ox)/s,(f.y-oy)/s,f.w/s,f.h/s);};
+$('file').onchange=async e=>{const f=e.target.files[0];e.target.value='';if(!f)return;const im=new Image();im.src=URL.createObjectURL(f);await im.decode();
+  still.width=im.naturalWidth;still.height=im.naturalHeight;still.getContext('2d').drawImage(im,0,0);URL.revokeObjectURL(im.src);show('busy');send(still,0,0,still.width,still.height);};
+function result(l){lines=l;const L=$('list');L.textContent='';L.scrollTop=0;
+  if(!l.length){const p=document.createElement('div');p.className='l';p.textContent='よめなかったよ。もっと ちかくで とってね';L.append(p);}
+  l.forEach((x,i)=>{const p=document.createElement('div');p.className='l';p.textContent=x.y;if(/[一-龥ァ-ヶ]/.test(x.s)){const o=document.createElement('span');o.textContent=x.s;p.append(o);}p.onclick=()=>speak([i]);L.append(p);});
+  $('hear').hidden=!l.length||!('speechSynthesis'in window);show('res');}
+let warmed=false;function warm(){if(warmed||!('speechSynthesis'in window))return;warmed=true;speechSynthesis.getVoices();}
+function speak(ix){if(!('speechSynthesis'in window))return;speechSynthesis.cancel();const id=++sp;let began=false;const E=$('list').children,off=()=>[...E].forEach(e=>e.classList.remove('on'));
+  const v=speechSynthesis.getVoices().find(v=>/^ja/i.test(v.lang));
+  ix.forEach((i,n)=>{const u=new SpeechSynthesisUtterance(lines[i].y);u.lang='ja-JP';if(v)u.voice=v;u.rate=.85;
+    u.onstart=()=>{if(id!==sp)return;began=true;off();E[i].classList.add('on');E[i].scrollIntoView({block:'nearest'});};
+    u.onend=()=>{if(id===sp&&n===ix.length-1)off();};speechSynthesis.speak(u);});
+  setTimeout(()=>{if(id===sp&&!began)$('hear').textContent='こえ なし';},4000);}
+$('hear').onclick=()=>{$('hear').textContent='きく';speak(lines.map((_,i)=>i));};
+$('again').onclick=()=>{sp++;'speechSynthesis'in window&&speechSynthesis.cancel();camera();};
+$('retry').onclick=start;
+$('up').onclick=async()=>{try{for(const r of await navigator.serviceWorker.getRegistrations())await r.update();}catch(e){}location.reload();};
+document.addEventListener('visibilitychange',()=>{if(!document.hidden&&document.body.dataset.v==='cam'&&stream){if(!stream.active||stream.getVideoTracks()[0].readyState!=='live')stream=null;camera();}});
+(async()=>{if('serviceWorker'in navigator)try{await navigator.serviceWorker.register('sw.js');await Promise.race([navigator.serviceWorker.ready,new Promise(r=>setTimeout(r,3000))]);}catch(e){}start();})();
+</script></body></html>
